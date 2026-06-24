@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OBS Stream-to-Clip Assistant</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    <style>
+        body { background-color: #0b0f19; color: #f3f4f6; font-family: sans-serif; }
+    </style>
+</head>
+<body class="p-4 md:p-8 flex flex-col items-center min-h-screen">
+
+    <div class="w-full max-w-xl bg-[#111827] rounded-2xl p-6 shadow-xl border border-gray-800">
+        <div class="flex items-center justify-between mb-6">
+            <div>
+                <h1 class="text-xl font-bold tracking-tight text-white">OBS Stream-to-Clip Assistant</h1>
+                <p class="text-xs text-gray-400">Marker-to-export pipeline for short-form cuts</p>
+            </div>
+            <span class="text-xs bg-gray-800 text-gray-400 px-3 py-1 rounded-full border border-gray-700">No markers loaded</span>
+        </div>
+
+        <div class="grid grid-cols-1 gap-3 mb-6">
+            <div class="bg-[#1f2937] p-4 rounded-xl flex items-center justify-between border border-gray-800">
+                <span class="text-xs uppercase text-gray-400 tracking-wider">Raw Markers Loaded</span>
+                <span id="raw-markers" class="text-2xl font-mono font-bold text-purple-400">0</span>
+            </div>
+            <div class="bg-[#1f2937] p-4 rounded-xl flex items-center justify-between border border-gray-800">
+                <span class="text-xs uppercase text-gray-400 tracking-wider">Configured For Export</span>
+                <span id="configured-export" class="text-2xl font-mono font-bold text-emerald-400">0</span>
+            </div>
+            <div class="bg-[#1f2937] p-4 rounded-xl flex items-center justify-between border border-gray-800">
+                <span class="text-xs uppercase text-gray-400 tracking-wider">Total Estimated Duration</span>
+                <span id="total-duration" class="text-2xl font-mono font-bold text-amber-400">00:00:00</span>
+            </div>
+        </div>
+
+        <div class="space-y-4 mb-6 bg-[#182232] p-4 rounded-xl border border-gray-800">
+            <h3 class="text-xs font-semibold uppercase tracking-wider text-purple-300">Global Clip Margins</h3>
+            <div>
+                <div class="flex justify-between text-xs mb-1 text-gray-300">
+                    <span>Seconds before marker</span>
+                    <span id="before-val" class="font-bold text-purple-400">15s</span>
+                </div>
+                <input type="range" id="before-slider" min="0" max="60" value="15" class="w-full h-1 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-purple-500">
+            </div>
+            <div>
+                <div class="flex justify-between text-xs mb-1 text-gray-300">
+                    <span>Seconds after marker</span>
+                    <span id="after-val" class="font-bold text-emerald-400">15s</span>
+                </div>
+                <input type="range" id="after-slider" min="0" max="60" value="15" class="w-full h-1 bg-gray-700 rounded-lg appearance-none cursor-pointer accent-emerald-500">
+            </div>
+        </div>
+
+        <div id="drop-zone" class="border-2 border-dashed border-purple-500/40 rounded-xl p-8 text-center cursor-pointer hover:border-purple-500 transition-colors bg-purple-500/5 mb-6">
+            <svg class="w-8 h-8 mx-auto mb-2 text-purple-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
+            <p class="text-sm font-medium text-gray-200">Drop OBS marker CSV here</p>
+            <p class="text-xs text-gray-400 mt-1">or click to browse · timestamp,duration,description</p>
+        </div>
+
+        <div id="clips-output" class="hidden space-y-3">
+            <h3 class="text-xs font-semibold uppercase tracking-wider text-gray-400">Generated Clip Timeline</h3>
+            <div id="clips-list" class="space-y-2 max-h-60 overflow-y-auto pr-1">
+                </div>
+        </div>
+    </div>
+
+    <script>
+        const dropZone = document.getElementById('drop-zone');
+        const beforeSlider = document.getElementById('before-slider');
+        const afterSlider = document.getElementById('after-slider');
+        const beforeVal = document.getElementById('before-val');
+        const afterVal = document.getElementById('after-val');
+        const rawMarkersDisplay = document.getElementById('raw-markers');
+        const configuredExportDisplay = document.getElementById('configured-export');
+        const durationDisplay = document.getElementById('total-duration');
+        const clipsOutput = document.getElementById('clips-output');
+        const clipsList = document.getElementById('clips-list');
+
+        let parsedMarkers = [];
+
+        // Triggers mobile file selection picker
+        dropZone.addEventListener('click', () => {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = '.csv,.txt';
+            input.onchange = (e) => handleFile(e.target.files[0]);
+            input.click();
+        });
+
+        dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('border-purple-500'); });
+        dropZone.addEventListener('dragleave', () => dropZone.classList.remove('border-purple-500'));
+        dropZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dropZone.classList.remove('border-purple-500');
+            if (e.dataTransfer.files.length > 0) handleFile(e.dataTransfer.files[0]);
+        });
+
+        function handleFile(file) {
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (e) => processCSV(e.target.result);
+            reader.readAsText(file);
+        }
+
+        function timeToSeconds(timeStr) {
+            const parts = timeStr.split(':').map(Number);
+            if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+            if (parts.length === 2) return parts[0] * 60 + parts[1];
+            return 0;
+        }
+
+        function secondsToTime(secs) {
+            if (secs < 0) secs = 0;
+            const h = Math.floor(secs / 3600).toString().padStart(2, '0');
+            const m = Math.floor((secs % 3600) / 60).toString().padStart(2, '0');
+            const s = Math.floor(secs % 60).toString().padStart(2, '0');
+            return `${h}:${m}:${s}`;
+        }
+
+        function processCSV(text) {
+            const lines = text.split('\n');
+            parsedMarkers = [];
+            
+            lines.forEach(line => {
+                if (!line.trim()) return;
+                const columns = line.split(',');
+                const timestamp = columns[0].trim();
+                let description = columns[2] ? columns[2].trim() : (columns[1] ? columns[1].trim() : 'Highlight Clip');
+                
+                if (/^(\d{1,2}:)?\d{1,2}:\d{1,2}/.test(timestamp)) {
+                    parsedMarkers.push({ timestamp, description });
+                }
+            });
+            
+            updateUI();
+        }
+
+        function updateUI() {
+            const totalMarkers = parsedMarkers.length;
+            rawMarkersDisplay.textContent = totalMarkers;
+            configuredExportDisplay.textContent = totalMarkers;
+            
+            const beforeSecs = parseInt(beforeSlider.value);
+            const afterSecs = parseInt(afterSlider.value);
+            beforeVal.textContent = beforeSecs + 's';
+            afterVal.textContent = afterSecs + 's';
+            
+            const totalClipSeconds = totalMarkers * (beforeSecs + afterSecs);
+            durationDisplay.textContent = secondsToTime(totalClipSeconds);
+
+            if(totalMarkers > 0) {
+                clipsOutput.classList.remove('hidden');
+                clipsList.innerHTML = '';
+                
+                parsedMarkers.forEach((marker, index) => {
+                    const centerSec = timeToSeconds(marker.timestamp);
+                    const startStr = secondsToTime(centerSec - beforeSecs);
+                    const endStr = secondsToTime(centerSec + afterSecs);
+                    
+                    const item = document.createElement('div');
+                    item.className = "bg-[#1f2937] p-3 rounded-lg flex flex-col space-y-1 text-xs border border-gray-800";
+                    item.innerHTML = `
+                        <div class="flex justify-between items-center">
+                            <span class="font-bold text-purple-300">#${index + 1}: ${marker.description}</span>
+                            <span class="text-gray-400 font-mono">${startStr} - ${endStr}</span>
+                        </div>
+                    `;
+                    clipsList.appendChild(item);
+                });
+            }
+        }
+
+        beforeSlider.addEventListener('input', updateUI);
+        afterSlider.addEventListener('input', updateUI);
+    </script>
+</body>
+</html>
